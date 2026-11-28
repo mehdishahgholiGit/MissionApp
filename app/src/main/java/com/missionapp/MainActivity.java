@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         recreate();
     }
 
-    public void onCreate(Bundle b){ super.onCreate(b); darkMode=getPreferences(0).getBoolean("darkMode",false); setTheme(darkMode?R.style.AppThemeDark:R.style.AppTheme); applyColors(); load(); home(); maybeAskRestore(); }
+    public void onCreate(Bundle b){ super.onCreate(b); darkMode=getPreferences(0).getBoolean("darkMode",false); setTheme(darkMode?R.style.AppThemeDark:R.style.AppTheme); applyColors(); load(); if(AuthManager.required(this)){ loginScreen(null); } else { home(); maybeAskRestore(); startAuthCheck(); } }
 
     int dp(int v){ return Math.round(v*getResources().getDisplayMetrics().density); }
 
@@ -270,10 +270,21 @@ public class MainActivity extends Activity {
     String payer(JSONObject m,String key){return m.optString(key,"شخص");}
 
     void home(){
+        if(AuthManager.required(this)){ loginScreen(null); return; }
         cleanOrphanAttachments();
         base("مدیریت مأموریت و هزینه‌ها");
         atHome=true; inWizard=false;
+        final ArrayList<JSONObject> mine=new ArrayList<>(); for(JSONObject mm:data) if(isMine(mm)) mine.add(mm);
         TextView intro=tv("فرم مأموریت، محاسبات و روکش سند حسابداری",14); intro.setTextColor(muted); intro.setPadding(dp(4),dp(0),dp(4),dp(12)); box.addView(intro);
+        if(AuthManager.isVerified(this)){
+            LinearLayout ac=new LinearLayout(this); ac.setOrientation(LinearLayout.HORIZONTAL); ac.setGravity(Gravity.CENTER_VERTICAL); ac.setPadding(dp(12),dp(8),dp(8),dp(8));
+            ac.setBackground(shape(card,14,border)); ac.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            TextView at=tv("کاربر تأییدشده: "+AuthManager.name(this)+"\n"+AuthManager.email(this),13); at.setTextColor(muted);
+            Button lo=secondary("خروج"); lo.setTextSize(13); lo.setMinHeight(dp(44)); lo.setOnClickListener(v->logout());
+            ac.addView(at,new LinearLayout.LayoutParams(0,-2,1)); ac.addView(lo,new LinearLayout.LayoutParams(dp(72),dp(48)));
+            box.addView(ac,new LinearLayout.LayoutParams(-1,-2));
+            Space acSp=new Space(this); box.addView(acSp,new LinearLayout.LayoutParams(dp(1),dp(8)));
+        }
 
         Button mode=secondary(darkMode?"تغییر به حالت روشن":"تغییر به حالت تاریک"); mode.setOnClickListener(v->toggleDarkMode()); box.addView(mode);
         Space modeSp=new Space(this); box.addView(modeSp,new LinearLayout.LayoutParams(dp(1),dp(8)));
@@ -296,14 +307,14 @@ public class MainActivity extends Activity {
         Button n=bt("＋  ثبت مأموریت جدید"); n.setOnClickListener(v->{cur=new JSONObject();try{cur.put("expenses",new JSONArray());}catch(Exception e){}edit();}); box.addView(n);
         Space sp=new Space(this); box.addView(sp,new LinearLayout.LayoutParams(dp(1),dp(12)));
 
-        TextView count=tv("مأموریت‌های ثبت‌شده  ("+data.size()+")",17); count.setTypeface(Typeface.DEFAULT,Typeface.BOLD); box.addView(count);
+        TextView count=tv("مأموریت‌های ثبت‌شده  ("+mine.size()+")",17); count.setTypeface(Typeface.DEFAULT,Typeface.BOLD); box.addView(count);
         Space sp2=new Space(this); box.addView(sp2,new LinearLayout.LayoutParams(dp(1),dp(6)));
 
-        if(data.isEmpty()){
+        if(mine.isEmpty()){
             LinearLayout empty=new LinearLayout(this); empty.setGravity(Gravity.CENTER); empty.setPadding(dp(20),dp(30),dp(20),dp(30)); empty.setBackground(shape(card,18,border));
             TextView e=tv("هنوز مأموریتی ثبت نشده است\nبرای شروع، «ثبت مأموریت جدید» را بزنید.",15); e.setGravity(Gravity.CENTER); e.setTextColor(muted); empty.addView(e); box.addView(empty);
         } else {
-            for(JSONObject m:data){
+            for(JSONObject m:mine){
                 LinearLayout c=new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL); c.setPadding(dp(16),dp(12),dp(16),dp(12)); c.setBackground(shape(card,16,border));
                 TextView a=tv("فرم "+(m.optString("form").isEmpty()?"بدون شماره":m.optString("form"))+" — "+m.optString("subject","بدون موضوع"),18); a.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
                 TextView b=tv("شماره فرم: "+(m.optString("form").isEmpty()?"—":m.optString("form"))+"    |    مقصد: "+m.optString("destination","")+"    |    کارشناس: "+m.optString("person",""),15); b.setTextColor(muted);
@@ -429,6 +440,151 @@ public class MainActivity extends Activity {
     void saveLocal(){try{JSONArray a=new JSONArray();for(JSONObject m:data)a.put(m);getPreferences(0).edit().putString("data",a.toString()).apply();}catch(Exception e){}}
     void save(){ saveLocal(); backupAuto(); }
     void load(){try{JSONArray a=new JSONArray(getPreferences(0).getString("data","[]"));for(int i=0;i<a.length();i++)data.add(a.getJSONObject(i));}catch(Exception e){}}
+    // ---------- email login: verified once per device, then every entry belongs to that user ----------
+    String authName(){ return AuthManager.isVerified(this)?AuthManager.name(this):null; }
+
+    String normName(String s){
+        if(s==null) return "";
+        return s.replace('ي','ی').replace('ك','ک').replace("\u200c","").replaceAll("[\\s\\u200f\\u200e]+","").toLowerCase(Locale.ROOT);
+    }
+    boolean sameName(String a,String b){ return normName(a).equals(normName(b)); }
+
+    /** Missions of other people are not shown or editable once a user is verified. */
+    boolean isMine(JSONObject m){
+        String me=authName(); if(me==null) return true;
+        String p=m.optString("person","").trim();
+        return p.isEmpty()||sameName(p,me);
+    }
+
+    android.os.CountDownTimer loginTimer;
+
+    String loginError(JSONObject r){
+        String e=r==null?"":r.optString("error","");
+        switch(e){
+            case "not_found": return "این ایمیل در فهرست پرسنل نیست. ایمیل سازمانی خود را وارد کنید.";
+            case "inactive": return "حساب شما غیرفعال است. با مدیر سیستم تماس بگیرید.";
+            case "rate_limited": return "درخواست کد بیش از حد مجاز شد. کمی بعد دوباره تلاش کنید.";
+            case "mail_failed": return "ارسال ایمیل ناموفق بود. چند دقیقه بعد دوباره تلاش کنید.";
+            case "expired": return "کد منقضی شده است. کد جدید بگیرید.";
+            case "too_many": return "تعداد تلاش‌ها تمام شد. کد جدید بگیرید.";
+            case "bad_code": return "کد اشتباه است. "+r.optInt("left",0)+" بار دیگر می‌توانید تلاش کنید.";
+            default: return "خطای سرور. دوباره تلاش کنید.";
+        }
+    }
+
+    void loginScreen(String notice){
+        if(loginTimer!=null){ loginTimer.cancel(); loginTimer=null; }
+        base("تأیید هویت");
+        atHome=false; inWizard=false;
+        TextView intro=tv("برای استفاده از برنامه، یک بار ایمیل سازمانی خود را تأیید کنید. این کار روی هر دستگاه فقط یک بار لازم است و بعد از آن فقط برای خودتان اطلاعات وارد می‌کنید.",14);
+        intro.setTextColor(muted); intro.setPadding(dp(4),0,dp(4),dp(10)); box.addView(intro);
+        if(notice!=null){ TextView nt=tv(notice,14); nt.setTextColor(red); nt.setPadding(dp(4),0,dp(4),dp(10)); box.addView(nt); }
+
+        final LinearLayout c=section("ورود با ایمیل سازمانی");
+        final EditText email=ed("ایمیل سازمانی");
+        email.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        email.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL); email.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        c.addView(field("ایمیل",email));
+        final TextView msg=tv("",13); msg.setTextColor(muted); msg.setPadding(dp(4),dp(6),dp(4),dp(6));
+        final Button send=bt("ارسال کد تأیید به ایمیل");
+
+        final LinearLayout step2=new LinearLayout(this); step2.setOrientation(LinearLayout.VERTICAL); step2.setVisibility(View.GONE);
+        final EditText code=ed("کد ۶ رقمی");
+        code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER); code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        code.setGravity(Gravity.CENTER); code.setTextSize(24); code.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        step2.addView(field("کد تأیید",code));
+        final Button verify=bt("تأیید و ورود");
+        final Button resend=secondary("ارسال دوباره کد"); 
+        final Button change=secondary("تغییر ایمیل");
+        addBtn(step2,verify); addBtn(step2,resend); step2.addView(change,new LinearLayout.LayoutParams(-1,-2));
+
+        c.addView(msg); addBtn(c,send); c.addView(step2,new LinearLayout.LayoutParams(-1,-2));
+
+        final String[] pending={""};
+        final Runnable[] cooldown={null};
+        cooldown[0]=()->{
+            if(loginTimer!=null) loginTimer.cancel();
+            resend.setEnabled(false);
+            loginTimer=new android.os.CountDownTimer(60000,1000){
+                public void onTick(long ms){ resend.setText("ارسال دوباره کد ("+(ms/1000+1)+")"); }
+                public void onFinish(){ resend.setText("ارسال دوباره کد"); resend.setEnabled(true); }
+            }.start();
+        };
+        final Runnable[] doSend={null};
+        doSend[0]=()->{
+            final String em=AuthManager.normEmail(email.getText().toString());
+            if(!android.util.Patterns.EMAIL_ADDRESS.matcher(em).matches()){ msg.setTextColor(red); msg.setText("ایمیل را درست وارد کنید."); return; }
+            send.setEnabled(false); resend.setEnabled(false); msg.setTextColor(muted); msg.setText("در حال ارسال کد…");
+            AuthManager.request(this,em,(res,net)->{
+                send.setEnabled(true);
+                if(net!=null||res==null){ resend.setEnabled(true); msg.setTextColor(red); msg.setText("اتصال به سرور برقرار نشد. اینترنت را بررسی کنید و دوباره تلاش کنید."); return; }
+                if(res.optBoolean("ok")){
+                    pending[0]=em; email.setEnabled(false); send.setVisibility(View.GONE); step2.setVisibility(View.VISIBLE);
+                    msg.setTextColor(green); msg.setText("کد ۶ رقمی به "+em+" ارسال شد. اگر در صندوق ورودی نبود، پوشهٔ اسپم را هم نگاه کنید. کد تا ۱۰ دقیقه معتبر است.");
+                    code.requestFocus(); cooldown[0].run();
+                } else { resend.setEnabled(true); msg.setTextColor(red); msg.setText(loginError(res)); }
+            });
+        };
+        send.setOnClickListener(v->doSend[0].run());
+        resend.setOnClickListener(v->{ email.setEnabled(true); doSend[0].run(); });
+        change.setOnClickListener(v->{ if(loginTimer!=null) loginTimer.cancel(); email.setEnabled(true); step2.setVisibility(View.GONE); send.setVisibility(View.VISIBLE); send.setEnabled(true); code.setText(""); msg.setText(""); });
+        verify.setOnClickListener(v->{
+            String cd=code.getText().toString().trim();
+            if(cd.length()!=6){ msg.setTextColor(red); msg.setText("کد را ۶ رقمی وارد کنید."); return; }
+            verify.setEnabled(false); msg.setTextColor(muted); msg.setText("در حال بررسی کد…");
+            AuthManager.verify(this,pending[0],cd,(res,net)->{
+                verify.setEnabled(true);
+                if(net!=null||res==null){ msg.setTextColor(red); msg.setText("اتصال به سرور برقرار نشد. اینترنت را بررسی کنید و دوباره تلاش کنید."); return; }
+                if(res.optBoolean("ok")){
+                    if(loginTimer!=null){ loginTimer.cancel(); loginTimer=null; }
+                    AuthManager.save(this,pending[0],res.optString("name",""),res.optString("token",""));
+                    afterLogin();
+                } else { msg.setTextColor(red); msg.setText(loginError(res)); }
+            });
+        });
+
+        TextView foot=tv("کد تأیید فقط به ایمیل سازمانی ثبت‌شده در فهرست پرسنل ارسال می‌شود.",12); foot.setTextColor(muted); foot.setPadding(dp(4),dp(10),dp(4),dp(4)); box.addView(foot);
+    }
+
+    /** After a successful verification: take ownership of empty missions, offer to claim the others, then open the app. */
+    void afterLogin(){
+        final String me=authName();
+        int others=0; boolean changed=false;
+        for(JSONObject m:data){
+            String p=m.optString("person","").trim();
+            if(p.isEmpty()){ try{ m.put("person",me); changed=true; }catch(Exception ignored){} }
+            else if(!sameName(p,me)) others++;
+        }
+        if(changed) save();
+        home(); maybeAskRestore();
+        if(others>0){
+            final int n=others;
+            new AlertDialog.Builder(this).setTitle("مأموریت‌های قبلی").setCancelable(false)
+                .setMessage(n+" مأموریت قبلی روی این گوشی به نام کارشناس دیگری ثبت شده است. چون هر کاربر فقط برای خودش اطلاعات وارد می‌کند، می‌توانید آن‌ها را به نام خودتان ("+me+") تغییر دهید، یا بدون تغییر نگه دارید (دیگر نمایش داده نمی‌شوند).")
+                .setPositiveButton("تغییر به نام من",(d,w)->{
+                    for(JSONObject m:data){ if(!isMine(m)){ try{ m.put("person",me); }catch(Exception ignored){} } }
+                    save(); home();
+                })
+                .setNegativeButton("نگه دار و پنهان کن",null).show();
+        }
+    }
+
+    void logout(){
+        new AlertDialog.Builder(this).setTitle("خروج از حساب").setMessage("با خروج، برای ورود دوباره باید ایمیل را دوباره با کد تأیید کنید. اطلاعات مأموریت‌ها پاک نمی‌شود.")
+            .setNegativeButton("انصراف",null).setPositiveButton("خروج",(d,w)->{ AuthManager.clear(this); loginScreen(null); }).show();
+    }
+
+    /** If the server says this device is no longer allowed (e.g. employee removed), ask for verification again. */
+    void startAuthCheck(){
+        if(!AuthManager.isVerified(this)) return;
+        AuthManager.check(this,(res,net)->{
+            if(net==null&&res!=null&&!res.optBoolean("ok")&&"revoked".equals(res.optString("error"))){
+                AuthManager.clear(this);
+                loginScreen("دسترسی این دستگاه دیگر معتبر نیست. دوباره ایمیل خود را تأیید کنید.");
+            }
+        });
+    }
+
     // ---------- signature image (per person, printed next to the name in the PDF) ----------
     static final int REQ_SIG=7104;
     Spinner sigSpinner; Runnable sigRefresh;
@@ -442,7 +598,8 @@ public class MainActivity extends Activity {
         Space ts=new Space(this); box.addView(ts,new LinearLayout.LayoutParams(dp(1),dp(8)));
 
         LinearLayout c=section("امضای کدام کارشناس؟");
-        sigSpinner=spinner(people);
+        sigSpinner=spinner(authName()!=null?new String[]{authName()}:people);
+        if(authName()!=null) sigSpinner.setEnabled(false);
         String saved=settings().getString("sigPerson","");
         if(saved.isEmpty()){ for(String pn:people) if(SignatureStore.has(this,pn)){ saved=pn; break; } }
         sigSpinner.setSelection(index(people,saved));
@@ -571,7 +728,7 @@ public class MainActivity extends Activity {
         Space topSp=new Space(this); box.addView(topSp,new LinearLayout.LayoutParams(dp(1),dp(8)));
         TreeSet<Integer> years=new TreeSet<>(java.util.Collections.reverseOrder());
         LinkedHashSet<String> persons=new LinkedHashSet<>();
-        for(JSONObject m:data){ int[] d=missionDate(m); if(d!=null) years.add(d[0]); String pn=m.optString("person","").trim(); if(!pn.isEmpty()) persons.add(pn); }
+        for(JSONObject m:data){ if(!isMine(m)) continue; int[] d=missionDate(m); if(d!=null) years.add(d[0]); String pn=m.optString("person","").trim(); if(!pn.isEmpty()) persons.add(pn); }
         final ArrayList<String> yearOpts=new ArrayList<>(); yearOpts.add("همه سال‌ها"); for(int y:years) yearOpts.add(String.valueOf(y));
         final ArrayList<String> monthOpts=new ArrayList<>(); monthOpts.add("همه ماه‌ها"); for(String mn:MONTHS) monthOpts.add(mn);
         final ArrayList<String> personOpts=new ArrayList<>(); personOpts.add("همه"); personOpts.addAll(persons);
@@ -605,6 +762,7 @@ public class MainActivity extends Activity {
         out.removeAllViews();
         ArrayList<JSONObject> sel=new ArrayList<>();
         for(JSONObject m:data){
+            if(!isMine(m)) continue;
             if(person!=null&&!person.equals(m.optString("person","").trim())) continue;
             if(recv==1&&!isReceived(m)) continue; if(recv==2&&isReceived(m)) continue;
             int[] d=missionDate(m);
@@ -1054,6 +1212,7 @@ public class MainActivity extends Activity {
 
     /** System back: sub-screens go back to the home page instead of closing the app. */
     @Override public void onBackPressed(){
+        if(AuthManager.required(this)){ super.onBackPressed(); return; }
         if(atHome){ super.onBackPressed(); return; }
         if(inWizard){
             new AlertDialog.Builder(this).setTitle("بازگشت به صفحهٔ اصلی").setMessage("اطلاعاتی که ثبت نهایی نشده از بین می‌رود. بازگردید؟")
