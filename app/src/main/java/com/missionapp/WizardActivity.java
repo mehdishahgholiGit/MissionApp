@@ -127,7 +127,7 @@ public class WizardActivity extends MainActivity {
         hotel=ed("مبلغ هتل"); go=ed("مبلغ بلیط رفت"); back=ed("مبلغ بلیط برگشت");
         cancelGo=ed("مبلغ کنسلی رفت"); cancelBack=ed("مبلغ کنسلی برگشت");
         goNo=ed("شماره بلیط رفت"); backNo=ed("شماره بلیط برگشت");
-        ps=spinner(people); ds=spinner(devices); hp=spinner(payers); gp=spinner(payers); bp=spinner(payers); cgp=spinner(payers); cbp=spinner(payers);
+        ps=spinner(authName()!=null?new String[]{authName()}:people); if(authName()!=null) ps.setEnabled(false); ds=spinner(devices); hp=spinner(payers); gp=spinner(payers); bp=spinner(payers); cgp=spinner(payers); cbp=spinner(payers);
 
         form.setText(cur.optString("form")); service.setText(cur.optString("service")); subject.setText(cur.optString("subject"));
         dest.setText(cur.optString("destination")); start.setText(cur.optString("start")); end.setText(cur.optString("end"));
